@@ -4,7 +4,7 @@ const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 const app = $('#app');
 
-const state = { user: null, categories: [] };
+const state = { user: null, categories: [], unread: 0 };
 
 /* ---------- helpers ---------- */
 
@@ -75,6 +75,8 @@ const routes = [
   [/^\/accedi$/, loginPage],
   [/^\/registrati$/, registerPage],
   [/^\/dashboard$/, dashboardPage],
+  [/^\/messaggi$/, messagesPage],
+  [/^\/messaggi\/(\d+)$/, messagesPage],
 ];
 
 function navigate(url, { replace = false } = {}) {
@@ -86,6 +88,8 @@ function navigate(url, { replace = false } = {}) {
 async function render() {
   const path = location.pathname;
   const params = new URLSearchParams(location.search);
+  clearPageTimers();
+  document.body.classList.remove('chat-mode');
   renderNav();
   for (const [re, page] of routes) {
     const m = path.match(re);
@@ -123,6 +127,8 @@ function renderNav() {
   const u = state.user;
   $('#nav').innerHTML = u
     ? `<a class="navlink hide-sm" href="/cerca" data-link>Cerca</a>
+       <a class="navlink nav-msg" href="/messaggi" data-link title="Messaggi">💬<span class="hide-sm"> Messaggi</span>
+         <span class="badge" id="unreadBadge" ${state.unread ? '' : 'hidden'}>${state.unread > 99 ? '99+' : state.unread}</span></a>
        <a class="user-chip" href="/dashboard" data-link title="${u.role === 'pro' ? 'Il mio profilo' : 'Il mio account'}">
          ${avatar(u.name, null, u.id)}<span class="name">${esc(u.name.split(' ')[0])}</span></a>
        <a class="navlink" href="#" id="logout">Esci</a>`
@@ -133,6 +139,7 @@ function renderNav() {
     e.preventDefault();
     await api('/api/auth/logout', { method: 'POST' });
     state.user = null;
+    state.unread = 0;
     toast('A presto!');
     navigate('/');
   });
@@ -357,6 +364,7 @@ async function profilePage(_params, id) {
         </div>
         <div class="actions">
           <button class="btn btn-ghost" type="button" id="goReviews">⭐ Recensisci</button>
+          ${isMe ? '' : `<button class="btn btn-dark" type="button" data-write>💬 Scrivi</button>`}
           ${p.phone ? `<a class="btn btn-primary" href="tel:${esc(p.phone.replace(/\s/g, ''))}">📞 Chiama</a>` : ''}
         </div>
       </div>
@@ -403,11 +411,13 @@ async function profilePage(_params, id) {
         <li><span>⭐</span>${p.review_count ? `${p.avg_rating.toFixed(1)} su 5 · ${plural(p.review_count, 'recensione', 'recensioni')}` : 'Nessuna recensione'}</li>
         <li><span>🗓️</span>Su ProAdvisor dal ${new Date(p.created_at.replace(' ', 'T') + 'Z').toLocaleDateString('it-IT', { month: 'long', year: 'numeric' })}</li>
       </ul>
+      ${isMe ? '' : `<button class="btn btn-dark" style="width:100%;margin-bottom:10px" type="button" data-write>💬 Invia un messaggio</button>`}
       ${p.phone ? `<a class="btn btn-primary" style="width:100%" href="tel:${esc(p.phone.replace(/\s/g, ''))}">📞 ${esc(p.phone)}</a>` : '<p class="muted small">Nessun contatto telefonico pubblicato.</p>'}
     </aside>
   </div>`;
 
   $('#goReviews').addEventListener('click', () => $('#recensioni').scrollIntoView({ behavior: 'smooth' }));
+  $$('[data-write]').forEach((b) => b.addEventListener('click', () => startConversation(p)));
   $$('[data-photo]').forEach((b) => b.addEventListener('click', () => openLightbox(photos, Number(b.dataset.photo))));
 
   const form = $('#reviewForm');
@@ -498,6 +508,7 @@ function loginPage(params) {
     try {
       const { user } = await api('/api/auth/login', { method: 'POST', body: { email: f.email.value, password: f.password.value } });
       state.user = user;
+      refreshUnread();
       toast(`Ciao ${user.name.split(' ')[0]}!`);
       navigate(next.startsWith('/') ? next : '/');
     } catch (err) {
@@ -797,6 +808,246 @@ async function proDashboard() {
   }));
 }
 
+/* ---------- messaggi ---------- */
+
+const pageTimers = [];
+function clearPageTimers() {
+  while (pageTimers.length) clearInterval(pageTimers.pop());
+}
+
+async function refreshUnread() {
+  if (!state.user) return;
+  try {
+    const { unread } = await api('/api/messages/unread');
+    setUnread(unread);
+  } catch { /* offline o sessione scaduta: riproveremo */ }
+}
+function setUnread(n) {
+  state.unread = n;
+  const b = $('#unreadBadge');
+  if (!b) return;
+  b.hidden = !n;
+  b.textContent = n > 99 ? '99+' : n;
+}
+
+const timeOf = (s) => new Date(s.replace(' ', 'T') + 'Z');
+function fmtTime(s) {
+  return timeOf(s).toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' });
+}
+function fmtDay(s) {
+  const d = timeOf(s);
+  const today = new Date();
+  const yesterday = new Date(Date.now() - 864e5);
+  if (d.toDateString() === today.toDateString()) return 'Oggi';
+  if (d.toDateString() === yesterday.toDateString()) return 'Ieri';
+  return d.toLocaleDateString('it-IT', { weekday: 'long', day: 'numeric', month: 'long' });
+}
+function fmtListDate(s) {
+  const d = timeOf(s);
+  if (d.toDateString() === new Date().toDateString()) return fmtTime(s);
+  const days = (Date.now() - d) / 864e5;
+  return d.toLocaleDateString('it-IT', days < 6 ? { weekday: 'short' } : { day: 'numeric', month: 'short' });
+}
+
+const QUICK_MESSAGES = [
+  'Buongiorno, vorrei un preventivo per un lavoro.',
+  'Salve, è disponibile questa settimana?',
+  'Ciao, può fare un sopralluogo?',
+];
+
+async function startConversation(p) {
+  if (!state.user) {
+    toast('Accedi per scrivere al professionista.');
+    return navigate(`/accedi?next=/pro/${p.id}`);
+  }
+  const { conversation_id } = await api(`/api/pros/${p.id}/conversation`);
+  if (conversation_id) return navigate(`/messaggi/${conversation_id}`);
+
+  const modal = document.createElement('div');
+  modal.className = 'modal-backdrop';
+  modal.innerHTML = `
+    <form class="modal fade-in" role="dialog" aria-modal="true" aria-labelledby="mtitle">
+      <div class="modal-head">${avatar(p.name, p.avatar, p.id)}
+        <div><h2 id="mtitle">Scrivi a ${esc(p.name)}</h2><div class="muted small">${esc(p.category_name)} · ${esc(p.city)}</div></div>
+        <button type="button" class="modal-x" aria-label="Chiudi">✕</button></div>
+      <div id="modalError"></div>
+      <div class="suggestions" style="margin:0 0 10px">${QUICK_MESSAGES.map((m) => `<button type="button" data-quick="${esc(m)}">${esc(m)}</button>`).join('')}</div>
+      <textarea class="input" name="body" maxlength="2000" placeholder="Descrivi il lavoro: cosa serve, dove, quando…" required></textarea>
+      <p class="muted small" style="margin:8px 0 16px">🔒 Il messaggio è visibile solo a te e al professionista.</p>
+      <div style="display:flex;justify-content:flex-end;gap:10px">
+        <button type="button" class="btn btn-ghost" data-close>Annulla</button>
+        <button type="submit" class="btn btn-primary">Invia messaggio</button></div>
+    </form>`;
+  document.body.appendChild(modal);
+  const form = modal.querySelector('form');
+  const ta = form.body;
+  ta.focus();
+  const close = () => { modal.remove(); document.removeEventListener('keydown', onKey); };
+  const onKey = (e) => e.key === 'Escape' && close();
+  document.addEventListener('keydown', onKey);
+  modal.addEventListener('click', (e) => {
+    if (e.target === modal || e.target.closest('.modal-x, [data-close]')) close();
+    const q = e.target.closest('[data-quick]');
+    if (q) { ta.value = q.dataset.quick + (ta.value ? '\n' + ta.value : ' '); ta.focus(); }
+  });
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const btn = form.querySelector('[type=submit]');
+    btn.disabled = true;
+    try {
+      const r = await api(`/api/pros/${p.id}/messages`, { method: 'POST', body: { body: ta.value } });
+      close();
+      toast('Messaggio inviato ✔');
+      navigate(`/messaggi/${r.conversation_id}`);
+    } catch (err) {
+      modal.querySelector('#modalError').innerHTML = `<div class="form-error">${esc(err.message)}</div>`;
+      btn.disabled = false;
+    }
+  });
+}
+
+function conversationItem(c, activeId) {
+  const mine = c.last_sender === state.user.id;
+  return `<a class="conv ${c.id === activeId ? 'active' : ''} ${c.unread ? 'unread' : ''}" href="/messaggi/${c.id}" data-link>
+    ${avatar(c.other_name, c.other_avatar, c.other_id)}
+    <div class="conv-main">
+      <div class="conv-top"><strong>${esc(c.other_name)}</strong><span class="muted small">${c.last_at ? fmtListDate(c.last_at) : ''}</span></div>
+      <div class="conv-bottom"><span class="conv-last">${mine ? 'Tu: ' : ''}${esc(c.last_body || '')}</span>
+        ${c.unread ? `<span class="badge">${c.unread}</span>` : ''}</div>
+    </div></a>`;
+}
+
+function bubbleHtml(m, prev) {
+  const mine = m.sender_id === state.user.id;
+  const newDay = !prev || timeOf(prev.created_at).toDateString() !== timeOf(m.created_at).toDateString();
+  const grouped = !newDay && prev.sender_id === m.sender_id && timeOf(m.created_at) - timeOf(prev.created_at) < 5 * 60e3;
+  return `${newDay ? `<div class="day-sep"><span>${fmtDay(m.created_at)}</span></div>` : ''}
+    <div class="bubble-row ${mine ? 'mine' : 'theirs'} ${grouped ? 'grouped' : ''}" data-mid="${m.id}">
+      <div class="bubble">${esc(m.body)}<span class="btime">${fmtTime(m.created_at)}</span></div></div>`;
+}
+
+async function messagesPage(_params, id) {
+  if (!state.user) return navigate('/accedi?next=' + encodeURIComponent(location.pathname), { replace: true });
+  document.title = 'Messaggi — ProAdvisor';
+  document.body.classList.add('chat-mode');
+  const activeId = id ? Number(id) : null;
+
+  let conversations = await api('/api/conversations');
+  const conv = conversations.find((c) => c.id === activeId);
+  if (activeId && !conv) throw new Error('Conversazione non trovata.');
+
+  const emptyList = `<div class="conv-empty"><div class="big">💬</div><strong>Nessun messaggio</strong>
+    <p class="muted small">${state.user.role === 'pro' ? 'Qui arriveranno le richieste dei clienti.' : 'Trova un professionista e scrivigli dal suo profilo.'}</p>
+    ${state.user.role === 'pro' ? '' : '<a class="btn btn-primary btn-sm" href="/cerca" data-link>Cerca professionisti</a>'}</div>`;
+
+  app.innerHTML = `
+  <div class="container chat ${activeId ? 'has-active' : ''}">
+    <aside class="chat-list">
+      <div class="chat-list-head"><h1>Messaggi</h1></div>
+      <div id="convList">${conversations.length ? conversations.map((c) => conversationItem(c, activeId)).join('') : emptyList}</div>
+    </aside>
+    <section class="chat-thread">
+      ${conv ? `
+        <header class="thread-head">
+          <a class="back" href="/messaggi" data-link aria-label="Torna ai messaggi">←</a>
+          ${avatar(conv.other_name, conv.other_avatar, conv.other_id)}
+          <div><strong>${esc(conv.other_name)}</strong>
+            <div class="muted small">${conv.i_am === 'client' ? `${esc(conv.other_category_name || '')}` : 'Cliente'}</div></div>
+          ${conv.i_am === 'client' ? `<a class="btn btn-ghost btn-sm" style="margin-left:auto" href="/pro/${conv.pro_id}" data-link>Vedi profilo</a>` : ''}
+        </header>
+        <div class="thread-body" id="threadBody"><div class="thread-loading muted small">Caricamento…</div></div>
+        <form class="composer" id="composer">
+          <textarea name="body" rows="1" maxlength="2000" placeholder="Scrivi un messaggio…" aria-label="Messaggio"></textarea>
+          <button class="btn btn-primary send" type="submit" aria-label="Invia">➤</button>
+        </form>`
+      : `<div class="thread-empty"><div class="big">✉️</div><h2>Le tue conversazioni</h2>
+          <p class="muted">${conversations.length ? 'Seleziona una conversazione a sinistra.' : 'Quando scriverai a un professionista, la conversazione apparirà qui.'}</p></div>`}
+    </section>
+  </div>`;
+
+  const refreshList = async () => {
+    conversations = await api('/api/conversations');
+    if (conversations.length) $('#convList').innerHTML = conversations.map((c) => conversationItem(c, activeId)).join('');
+    setUnread(conversations.reduce((n, c) => n + c.unread, 0));
+  };
+
+  if (!conv) {
+    pageTimers.push(setInterval(refreshList, 8000));
+    return;
+  }
+
+  /* thread */
+  const body = $('#threadBody');
+  let messages = [];
+  let lastReadId = 0;
+  const nearBottom = () => body.scrollHeight - body.scrollTop - body.clientHeight < 120;
+  const paintRead = () => {
+    $$('.read-mark', body).forEach((el) => el.remove());
+    const mine = messages.filter((m) => m.sender_id === state.user.id);
+    const last = mine[mine.length - 1];
+    if (last && messages[messages.length - 1].id === last.id) {
+      const row = body.querySelector(`[data-mid="${last.id}"]`);
+      row?.insertAdjacentHTML('beforeend', `<div class="read-mark">${last.id <= lastReadId ? 'Letto ✓✓' : 'Inviato ✓'}</div>`);
+    }
+  };
+  const append = (newMsgs, forceScroll) => {
+    if (!newMsgs.length) return;
+    const stick = forceScroll || nearBottom();
+    if (!messages.length) body.innerHTML = '';
+    newMsgs.forEach((m) => {
+      if (messages.some((x) => x.id === m.id)) return;
+      body.insertAdjacentHTML('beforeend', bubbleHtml(m, messages[messages.length - 1]));
+      messages.push(m);
+    });
+    paintRead();
+    if (stick) body.scrollTop = body.scrollHeight;
+  };
+  const load = async () => {
+    const after = messages.length ? messages[messages.length - 1].id : 0;
+    const r = await api(`/api/conversations/${conv.id}/messages?after=${after}`);
+    const readChanged = r.last_read_id !== lastReadId;
+    lastReadId = r.last_read_id;
+    append(r.messages);
+    if (readChanged && !r.messages.length) paintRead();
+    if (r.messages.some((m) => m.sender_id !== state.user.id)) refreshList();
+  };
+
+  await load();
+  if (!messages.length) body.innerHTML = '<div class="thread-loading muted small">Nessun messaggio. Scrivi tu per primo!</div>';
+  body.scrollTop = body.scrollHeight;
+  refreshList();
+  pageTimers.push(setInterval(() => load().catch(() => {}), 4000));
+  pageTimers.push(setInterval(() => refreshList().catch(() => {}), 15000));
+
+  const form = $('#composer');
+  const ta = form.body;
+  const autosize = () => { ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight, 160) + 'px'; };
+  ta.addEventListener('input', autosize);
+  ta.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); form.requestSubmit(); }
+  });
+  if (matchMedia('(min-width: 821px)').matches) ta.focus();
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const text = ta.value.trim();
+    if (!text) return;
+    const btn = form.querySelector('.send');
+    btn.disabled = true;
+    try {
+      const m = await api(`/api/conversations/${conv.id}/messages`, { method: 'POST', body: { body: text } });
+      ta.value = '';
+      autosize();
+      append([m], true);
+      refreshList();
+    } catch (err) {
+      toast(err.message, 'error');
+    } finally {
+      btn.disabled = false;
+      ta.focus();
+    }
+  });
+}
+
 /* ---------- avvio ---------- */
 
 async function loadCategories() {
@@ -808,4 +1059,6 @@ async function loadCategories() {
   const [me] = await Promise.all([api('/api/auth/me'), loadCategories()]);
   state.user = me.user;
   render();
+  refreshUnread();
+  setInterval(refreshUnread, 15000);
 })();

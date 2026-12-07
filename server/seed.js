@@ -8,7 +8,7 @@ const CATEGORIES = require('./categories');
 const UPLOAD_DIR = path.join(DATA_DIR, 'uploads');
 fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 
-db.exec('DELETE FROM reviews; DELETE FROM photos; DELETE FROM pros; DELETE FROM sessions; DELETE FROM users; DELETE FROM sqlite_sequence;');
+db.exec('DELETE FROM messages; DELETE FROM conversations; DELETE FROM reviews; DELETE FROM photos; DELETE FROM pros; DELETE FROM sessions; DELETE FROM users; DELETE FROM sqlite_sequence;');
 
 const PASSWORD = hashPassword('password');
 
@@ -145,6 +145,24 @@ pros.forEach((p, i) => {
     insReview.run(id, uid, stars, title, body, daysAgo(Math.floor(rand() * 200)));
   });
 });
+
+
+// Conversazione dimostrativa tra cliente1@demo.it e pro@demo.it.
+const minsAgo = (m) => new Date(Date.now() - m * 60e3).toISOString().slice(0, 19).replace('T', ' ');
+const demoPro = db.prepare("SELECT id FROM users WHERE email = 'pro@demo.it'").get().id;
+const demoClient = clientIds[0];
+const convId = Number(
+  db.prepare('INSERT INTO conversations (client_id, pro_id, created_at, updated_at) VALUES (?, ?, ?, ?)')
+    .run(demoClient, demoPro, minsAgo(1500), minsAgo(20)).lastInsertRowid
+);
+const insMsg = db.prepare('INSERT INTO messages (conversation_id, sender_id, body, created_at, read_at) VALUES (?, ?, ?, ?, ?)');
+[
+  [demoClient, 'Buongiorno Marco, ho una perdita sotto il lavandino della cucina. Riuscirebbe a passare questa settimana?', 1500, true],
+  [demoPro, 'Buongiorno! Certo. Mi manda una foto della perdita? Così capisco se serve sostituire il sifone.', 1440, true],
+  [demoClient, 'Ecco, gocciola dal raccordo sotto il rubinetto. Abito in zona Città Studi.', 1430, true],
+  [demoPro, 'Perfetto, probabilmente basta cambiare la guarnizione. Posso venire giovedì alle 9:00, intervento sui 60€.', 1400, true],
+  [demoClient, 'Giovedì alle 9 va benissimo, grazie! Le lascio il citofono: Bianchi, scala B.', 20, false],
+].forEach(([sender, body, ago, read]) => insMsg.run(convId, sender, body, minsAgo(ago), read ? minsAgo(ago - 1) : null));
 
 console.log(`Seed completato: ${pros.length} professionisti, ${clients.length} clienti.`);
 console.log('Accessi demo (password: "password"): pro@demo.it (professionista), cliente1@demo.it (cliente)');

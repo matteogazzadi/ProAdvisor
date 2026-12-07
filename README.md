@@ -22,6 +22,7 @@ Account demo (password `password`):
 - **Profilo pubblico**: galleria foto con lightbox, competenze, tariffa, anni di esperienza, contatto telefonico, distribuzione dei voti e recensioni.
 - **Recensioni**: ogni cliente può lasciare una recensione (1–5 stelle) per professionista, modificarla o eliminarla.
 - **Area professionista**: modifica dati, foto profilo, competenze (con suggerimenti per categoria), caricamento foto dei lavori con drag & drop e didascalie, indicatore di completamento del profilo.
+- **Messaggi**: chat privata tra cliente e professionista (pulsante "Scrivi" sul profilo), contatore dei non letti, conferma di lettura, aggiornamento automatico ogni pochi secondi, layout dedicato su mobile.
 - **Account**: registrazione come cliente o professionista, password con hash scrypt, sessioni in cookie httpOnly.
 
 ## Struttura

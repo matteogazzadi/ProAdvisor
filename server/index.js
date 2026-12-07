@@ -342,6 +342,119 @@ app.get('/api/me/reviews', requireAuth, (req, res) => {
   );
 });
 
+/* ---------- messaggi ---------- */
+
+const MSG_MAX = 2000;
+
+// Restituisce la conversazione solo se l'utente ne fa parte.
+function getConversation(id, userId) {
+  return db
+    .prepare('SELECT * FROM conversations WHERE id = ? AND (client_id = ? OR pro_id = ?)')
+    .get(Number(id), userId, userId);
+}
+
+function addMessage(conversationId, senderId, body) {
+  const { lastInsertRowid } = db
+    .prepare('INSERT INTO messages (conversation_id, sender_id, body) VALUES (?, ?, ?)')
+    .run(conversationId, senderId, body);
+  db.prepare("UPDATE conversations SET updated_at = datetime('now') WHERE id = ?").run(conversationId);
+  return db.prepare('SELECT * FROM messages WHERE id = ?').get(Number(lastInsertRowid));
+}
+
+// Avvia (o riprende) la conversazione con un professionista inviando il primo messaggio.
+app.post('/api/pros/:id/messages', requireAuth, (req, res) => {
+  const proId = Number(req.params.id);
+  if (!db.prepare('SELECT 1 FROM pros WHERE user_id = ?').get(proId))
+    return res.status(404).json({ error: 'Professionista non trovato.' });
+  if (proId === req.user.id) return res.status(400).json({ error: 'Non puoi scrivere a te stesso.' });
+  const body = str(req.body.body, MSG_MAX);
+  if (!body) return res.status(400).json({ error: 'Scrivi un messaggio.' });
+
+  db.prepare('INSERT INTO conversations (client_id, pro_id) VALUES (?, ?) ON CONFLICT (client_id, pro_id) DO NOTHING').run(
+    req.user.id,
+    proId
+  );
+  const conv = db.prepare('SELECT id FROM conversations WHERE client_id = ? AND pro_id = ?').get(req.user.id, proId);
+  addMessage(conv.id, req.user.id, body);
+  res.status(201).json({ conversation_id: conv.id });
+});
+
+// Conversazione esistente con un professionista (per il pulsante sul profilo).
+app.get('/api/pros/:id/conversation', requireAuth, (req, res) => {
+  const conv = db
+    .prepare('SELECT id FROM conversations WHERE client_id = ? AND pro_id = ?')
+    .get(req.user.id, Number(req.params.id));
+  res.json({ conversation_id: conv?.id || null });
+});
+
+app.get('/api/conversations', requireAuth, (req, res) => {
+  const uid = req.user.id;
+  const rows = db
+    .prepare(
+      `SELECT c.id, c.client_id, c.pro_id, c.updated_at,
+              CASE WHEN c.client_id = ? THEN pu.name ELSE cu.name END AS other_name,
+              CASE WHEN c.client_id = ? THEN c.pro_id ELSE c.client_id END AS other_id,
+              CASE WHEN c.client_id = ? THEN p.avatar ELSE cp.avatar END AS other_avatar,
+              CASE WHEN c.client_id = ? THEN p.category ELSE NULL END AS other_category,
+              m.body AS last_body, m.sender_id AS last_sender, m.created_at AS last_at,
+              (SELECT COUNT(*) FROM messages um WHERE um.conversation_id = c.id
+                 AND um.sender_id != ? AND um.read_at IS NULL) AS unread
+       FROM conversations c
+       JOIN users cu ON cu.id = c.client_id
+       JOIN users pu ON pu.id = c.pro_id
+       JOIN pros p ON p.user_id = c.pro_id
+       LEFT JOIN pros cp ON cp.user_id = c.client_id
+       LEFT JOIN messages m ON m.id = (SELECT MAX(id) FROM messages WHERE conversation_id = c.id)
+       WHERE c.client_id = ? OR c.pro_id = ?
+       ORDER BY c.updated_at DESC, c.id DESC`
+    )
+    .all(uid, uid, uid, uid, uid, uid, uid);
+  res.json(
+    rows.map((r) => ({
+      ...r,
+      i_am: r.client_id === uid ? 'client' : 'pro',
+      other_category_name: CATEGORIES.find((c) => c.id === r.other_category)?.name || null,
+    }))
+  );
+});
+
+app.get('/api/conversations/:id/messages', requireAuth, (req, res) => {
+  const conv = getConversation(req.params.id, req.user.id);
+  if (!conv) return res.status(404).json({ error: 'Conversazione non trovata.' });
+  const after = intOrNull(req.query.after) || 0;
+  const messages = db
+    .prepare('SELECT id, sender_id, body, created_at, read_at FROM messages WHERE conversation_id = ? AND id > ? ORDER BY id')
+    .all(conv.id, after);
+  // Segna come letti i messaggi ricevuti.
+  db.prepare("UPDATE messages SET read_at = datetime('now') WHERE conversation_id = ? AND sender_id != ? AND read_at IS NULL").run(
+    conv.id,
+    req.user.id
+  );
+  // Ultimo messaggio mio letto dall'altro, per mostrare "Letto".
+  const lastRead = db
+    .prepare('SELECT MAX(id) AS id FROM messages WHERE conversation_id = ? AND sender_id = ? AND read_at IS NOT NULL')
+    .get(conv.id, req.user.id).id;
+  res.json({ messages, last_read_id: lastRead || 0 });
+});
+
+app.post('/api/conversations/:id/messages', requireAuth, (req, res) => {
+  const conv = getConversation(req.params.id, req.user.id);
+  if (!conv) return res.status(404).json({ error: 'Conversazione non trovata.' });
+  const body = str(req.body.body, MSG_MAX);
+  if (!body) return res.status(400).json({ error: 'Scrivi un messaggio.' });
+  res.status(201).json(addMessage(conv.id, req.user.id, body));
+});
+
+app.get('/api/messages/unread', requireAuth, (req, res) => {
+  const n = db
+    .prepare(
+      `SELECT COUNT(*) AS n FROM messages m JOIN conversations c ON c.id = m.conversation_id
+       WHERE (c.client_id = ? OR c.pro_id = ?) AND m.sender_id != ? AND m.read_at IS NULL`
+    )
+    .get(req.user.id, req.user.id, req.user.id).n;
+  res.json({ unread: n });
+});
+
 /* ---------- statici ---------- */
 
 app.use('/uploads', express.static(UPLOAD_DIR, { maxAge: '7d' }));
