@@ -79,15 +79,52 @@ const routes = [
   [/^\/messaggi\/(\d+)$/, messagesPage],
 ];
 
+// Nella demo incorporata (pagina su claude.ai) l'URL reale non può cambiare:
+// il percorso corrente vive in memoria e la cronologia usa history.state.
+const MEMORY_ROUTER = !!window.PROADVISOR_DEMO;
+let memoryUrl = '/';
+function here() {
+  if (!MEMORY_ROUTER) return location;
+  const u = new URL(memoryUrl, 'http://demo.local');
+  return { pathname: u.pathname, search: u.search, hash: u.hash };
+}
+
 function navigate(url, { replace = false } = {}) {
-  if (replace) history.replaceState({}, '', url);
+  if (MEMORY_ROUTER) {
+    memoryUrl = url;
+    try { history[replace ? 'replaceState' : 'pushState']({ url }, ''); } catch { /* cronologia non disponibile */ }
+  } else if (replace) history.replaceState({}, '', url);
   else history.pushState({}, '', url);
   render();
 }
 
+// Finestra di conferma nella pagina (confirm() è bloccato nelle pagine incorporate).
+function confirmDialog(message, okLabel = 'Elimina') {
+  return new Promise((resolve) => {
+    const wrap = document.createElement('div');
+    wrap.className = 'modal-backdrop';
+    wrap.innerHTML = `<div class="modal fade-in" role="alertdialog" aria-modal="true" style="max-width:420px">
+      <h2 style="font-size:1.2rem">${esc(message)}</h2>
+      <p class="muted small">L'operazione non si può annullare.</p>
+      <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:18px">
+        <button type="button" class="btn btn-ghost" data-no>Annulla</button>
+        <button type="button" class="btn btn-primary" data-yes>${esc(okLabel)}</button></div></div>`;
+    document.body.appendChild(wrap);
+    const done = (v) => { wrap.remove(); document.removeEventListener('keydown', onKey); resolve(v); };
+    const onKey = (e) => e.key === 'Escape' && done(false);
+    document.addEventListener('keydown', onKey);
+    wrap.addEventListener('click', (e) => {
+      if (e.target.closest('[data-yes]')) done(true);
+      else if (e.target === wrap || e.target.closest('[data-no]')) done(false);
+    });
+    wrap.querySelector('[data-yes]').focus();
+  });
+}
+
 async function render() {
-  const path = location.pathname;
-  const params = new URLSearchParams(location.search);
+  const loc = here();
+  const path = loc.pathname;
+  const params = new URLSearchParams(loc.search);
   clearPageTimers();
   document.body.classList.remove('chat-mode');
   renderNav();
@@ -100,7 +137,7 @@ async function render() {
         app.innerHTML = errorView(e.message);
       }
       app.focus({ preventScroll: true });
-      if (location.hash) document.getElementById(location.hash.slice(1))?.scrollIntoView();
+      if (loc.hash) document.getElementById(loc.hash.slice(1))?.scrollIntoView();
       return;
     }
   }
@@ -111,12 +148,15 @@ document.addEventListener('click', (e) => {
   const a = e.target.closest('a[data-link]');
   if (!a || e.metaKey || e.ctrlKey || e.shiftKey || a.target === '_blank') return;
   e.preventDefault();
-  if (a.getAttribute('href') !== location.pathname + location.search) {
+  if (a.getAttribute('href') !== here().pathname + here().search) {
     navigate(a.getAttribute('href'));
     window.scrollTo({ top: 0 });
   }
 });
-window.addEventListener('popstate', render);
+window.addEventListener('popstate', (e) => {
+  if (MEMORY_ROUTER) memoryUrl = e.state?.url || '/';
+  render();
+});
 
 function errorView(msg) {
   return `<div class="container section"><div class="empty fade-in"><div class="big">🧭</div><h2>${esc(msg)}</h2>
@@ -296,7 +336,7 @@ async function searchPage(params) {
 
   bindSearchBar();
   const update = (key, value) => {
-    const p = new URLSearchParams(location.search);
+    const p = new URLSearchParams(here().search);
     value ? p.set(key, value) : p.delete(key);
     navigate('/cerca?' + p);
   };
@@ -449,7 +489,7 @@ async function profilePage(_params, id) {
       }
     });
     $('#deleteReview')?.addEventListener('click', async () => {
-      if (!confirm('Eliminare la tua recensione?')) return;
+      if (!(await confirmDialog('Eliminare la tua recensione?'))) return;
       await api('/api/reviews/' + myReview.id, { method: 'DELETE' });
       toast('Recensione eliminata.');
       profilePage(null, id);
@@ -797,7 +837,7 @@ async function proDashboard() {
   dz.addEventListener('drop', (e) => uploadPhotos(e.dataTransfer.files));
 
   $$('[data-del]').forEach((b) => b.addEventListener('click', async () => {
-    if (!confirm('Eliminare questa foto?')) return;
+    if (!(await confirmDialog('Eliminare questa foto?'))) return;
     await api('/api/me/photos/' + b.dataset.del, { method: 'DELETE' });
     toast('Foto eliminata');
     proDashboard();
@@ -927,7 +967,7 @@ function bubbleHtml(m, prev) {
 }
 
 async function messagesPage(_params, id) {
-  if (!state.user) return navigate('/accedi?next=' + encodeURIComponent(location.pathname), { replace: true });
+  if (!state.user) return navigate('/accedi?next=' + encodeURIComponent(here().pathname), { replace: true });
   document.title = 'Messaggi — ProAdvisor';
   document.body.classList.add('chat-mode');
   const activeId = id ? Number(id) : null;
@@ -1012,15 +1052,9 @@ async function messagesPage(_params, id) {
     if (r.messages.some((m) => m.sender_id !== state.user.id)) refreshList();
   };
 
-  await load();
-  if (!messages.length) body.innerHTML = '<div class="thread-loading muted small">Nessun messaggio. Scrivi tu per primo!</div>';
-  body.scrollTop = body.scrollHeight;
-  refreshList();
-  pageTimers.push(setInterval(() => load().catch(() => {}), 4000));
-  pageTimers.push(setInterval(() => refreshList().catch(() => {}), 15000));
-
   const form = $('#composer');
   const ta = form.body;
+  let firstLoad; // chi invia prima che la cronologia sia caricata aspetta: così l'ordine resta giusto
   const autosize = () => { ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight, 160) + 'px'; };
   ta.addEventListener('input', autosize);
   ta.addEventListener('keydown', (e) => {
@@ -1034,6 +1068,7 @@ async function messagesPage(_params, id) {
     const btn = form.querySelector('.send');
     btn.disabled = true;
     try {
+      await firstLoad;
       const m = await api(`/api/conversations/${conv.id}/messages`, { method: 'POST', body: { body: text } });
       ta.value = '';
       autosize();
@@ -1046,6 +1081,14 @@ async function messagesPage(_params, id) {
       ta.focus();
     }
   });
+
+  firstLoad = load();
+  await firstLoad;
+  if (!messages.length) body.innerHTML = '<div class="thread-loading muted small">Nessun messaggio. Scrivi tu per primo!</div>';
+  body.scrollTop = body.scrollHeight;
+  refreshList();
+  pageTimers.push(setInterval(() => load().catch(() => {}), 4000));
+  pageTimers.push(setInterval(() => refreshList().catch(() => {}), 15000));
 }
 
 /* ---------- avvio ---------- */
@@ -1062,3 +1105,15 @@ async function loadCategories() {
   refreshUnread();
   setInterval(refreshUnread, 15000);
 })();
+
+// La demo nel browser può cambiare utente o azzerare i dati da fuori (barra "Versione di prova").
+window.addEventListener('proadvisor:session', async (e) => {
+  state.user = (await api('/api/auth/me')).user;
+  setUnread(0);
+  await loadCategories();
+  refreshUnread();
+  if (e.detail?.message) toast(e.detail.message);
+  else if (state.user) toast(`Ora sei ${state.user.name} (${state.user.role === 'pro' ? 'professionista' : 'cliente'})`);
+  navigate(e.detail?.to || '/');
+  window.scrollTo({ top: 0 });
+});

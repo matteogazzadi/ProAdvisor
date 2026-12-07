@@ -25,6 +25,10 @@ Account demo (password `password`):
 - **Messaggi**: chat privata tra cliente e professionista (pulsante "Scrivi" sul profilo), contatore dei non letti, conferma di lettura, aggiornamento automatico ogni pochi secondi, layout dedicato su mobile.
 - **Account**: registrazione come cliente o professionista, password con hash scrypt, sessioni in cookie httpOnly.
 
+## Versione di prova (senza server)
+
+`npm run build:demo` crea in `dist/demo/` una versione che gira tutta nel browser: `demo/mock-api.js` risponde alle stesse API di `server/index.js` usando i dati generati da `server/seed.js`, e salva le modifiche nel `localStorage` di chi la prova. Una barra in alto permette di entrare come cliente o come professionista e di ripristinare i dati. Ognuno vede solo i propri dati: per un sito condiviso fra più persone serve il server Node.
+
 ## Struttura
 
 ```
@@ -35,6 +39,8 @@ server/
   seed.js        dati dimostrativi
 public/
   index.html, styles.css, app.js   frontend single-page (JS vanilla, senza build)
+demo/mock-api.js                   API simulate per la versione di prova
+scripts/build-demo.js              costruisce dist/demo/
 data/            database e foto caricate (creata in automatico, esclusa da git)
 ```
 
